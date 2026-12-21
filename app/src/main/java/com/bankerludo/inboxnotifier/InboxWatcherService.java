@@ -1,6 +1,7 @@
 package com.bankerludo.inboxnotifier;
 
 import android.annotation.SuppressLint;
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -15,6 +16,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -24,7 +26,7 @@ import android.webkit.WebViewClient;
 public class InboxWatcherService extends Service {
 
     private static final String SERVICE_CHANNEL_ID = "bankerludo_service_channel";
-    private static final String MSG_CHANNEL_ID = "bankerludo_msg_channel_v2";
+    private static final String MSG_CHANNEL_ID = "bankerludo_msg_channel_v4";
     private static final int SERVICE_NOTIF_ID = 2002;
 
     private WebView bgWebView;
@@ -78,7 +80,7 @@ public class InboxWatcherService extends Service {
                 }
                 loginAlertSent = false;
                 view.evaluateJavascript("if (window.location.hash !== '#inbox') { window.location.hash = '#inbox'; }", null);
-                handler.postDelayed(() -> injectCheckScript(), 4500);
+                handler.postDelayed(() -> injectCheckScript(), 4000);
             }
         });
 
@@ -90,15 +92,37 @@ public class InboxWatcherService extends Service {
         refreshRunnable = new Runnable() {
             @Override
             public void run() {
-                if (!MainActivity.isAppInForeground && bgWebView != null) {
-                    bgWebView.onResume();
-                    bgWebView.resumeTimers();
-                    bgWebView.loadUrl(MainActivity.INBOX_URL);
-                }
-                handler.postDelayed(this, 15000);
+                triggerBackgroundRefresh();
+                handler.postDelayed(this, 12000);
             }
         };
-        handler.postDelayed(refreshRunnable, 15000);
+        handler.postDelayed(refreshRunnable, 12000);
+    }
+
+    private void triggerBackgroundRefresh() {
+        if (!MainActivity.isAppInForeground && bgWebView != null) {
+            bgWebView.onResume();
+            bgWebView.resumeTimers();
+            bgWebView.evaluateJavascript("window.location.hash = '#inbox'; window.location.reload(true);", null);
+        }
+        scheduleDozeHeartbeat();
+    }
+
+    private void scheduleDozeHeartbeat() {
+        Intent intent = new Intent(getApplicationContext(), InboxWatcherService.class);
+        PendingIntent pi = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? PendingIntent.getForegroundService(getApplicationContext(), 22, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+                : PendingIntent.getService(getApplicationContext(), 22, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (am != null) {
+            long triggerAt = SystemClock.elapsedRealtime() + 20000;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            }
+        }
     }
 
     @Override
@@ -109,6 +133,12 @@ public class InboxWatcherService extends Service {
         } else {
             startForeground(SERVICE_NOTIF_ID, notification);
         }
+        if (!MainActivity.isAppInForeground && bgWebView != null) {
+            bgWebView.onResume();
+            bgWebView.resumeTimers();
+            bgWebView.evaluateJavascript("window.location.hash = '#inbox'; window.location.reload(true);", null);
+        }
+        scheduleDozeHeartbeat();
         return START_STICKY;
     }
 
@@ -124,40 +154,41 @@ public class InboxWatcherService extends Service {
             "       let t = (el.innerText || '').trim();" +
             "       if (t.includes('Banker Ludo') && t.split('Banker Ludo').length === 2 && t.length > 12 && t.length < 300) {" +
             "           let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
+            "           let badgeLine = lines.find(l => /^\\d{1,3}$/.test(l) && parseInt(l, 10) > 0);" +
+            "           if (!badgeLine) continue;" +
             "           let clean = lines.filter(l => " +
             "               l !== 'Banker Ludo' && " +
             "               l !== '• Banker Ludo' && " +
             "               l !== '● Banker Ludo' && " +
             "               l !== 'AI Off' && " +
             "               l !== 'AI On' && " +
+            "               !/^\\d{1,3}$/.test(l) && " +
             "               !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
             "               !/^[●•]?\\s*\\d+[smhd](\\s+\\d+[smhd])?$/i.test(l) && " +
             "               !/^(Just now|Yesterday)$/i.test(l) && " +
             "               l !== '●' && l !== '•'" +
             "           );" +
             "           if (clean.length >= 2) {" +
-            "               let pair = clean[0] + '|||' + clean[1];" +
+            "               let pair = clean[0] + '|||' + clean[1] + '|||' + badgeLine;" +
             "               if (!seenInLoop.has(pair)) {" +
             "                   seenInLoop.add(pair);" +
             "                   batch.push(pair);" +
-            "                   if (batch.length >= 10) break;" +
+            "                   if (batch.length >= 15) break;" +
             "               }" +
             "           }" +
             "       }" +
             "   }" +
-            "   if (batch.length > 0) {" +
-            "       AndroidBgBridge.onInboxScanned(batch.join('@@@'));" +
-            "   }" +
+            "   AndroidBgBridge.onUnreadScanned(batch.join('@@@'));" +
             "})();";
         bgWebView.evaluateJavascript(js, null);
     }
 
     public class BgBridge {
         @JavascriptInterface
-        public void onInboxScanned(String rawBatch) {
+        public void onUnreadScanned(String rawBatch) {
             if (MainActivity.isAppInForeground) return;
 
-            String[] newMsg = MainActivity.checkNewMessageBatch(InboxWatcherService.this, rawBatch);
+            String[] newMsg = MainActivity.checkUnreadBatch(InboxWatcherService.this, rawBatch);
             if (newMsg != null) {
                 handler.post(() -> showNewMessageNotification(newMsg[0], newMsg[1]));
             }
@@ -176,7 +207,7 @@ public class InboxWatcherService extends Service {
 
         return builder.setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("Bankerludo Inbox Active")
-                .setContentText("নতুন মেসেজের জন্য ব্যাকগ্রাউন্ডে চেক চলছে...")
+                .setContentText("আনরিড মেসেজের জন্য ব্যাকগ্রাউন্ডে চেক চলছে...")
                 .setOngoing(true)
                 .setContentIntent(pendingIntent)
                 .build();
@@ -221,12 +252,26 @@ public class InboxWatcherService extends Service {
 
             NotificationChannel msgChannel = new NotificationChannel(
                     MSG_CHANNEL_ID,
-                    "New Inbox Messages",
+                    "New Unread Messages",
                     NotificationManager.IMPORTANCE_HIGH
             );
             msgChannel.enableVibration(true);
             manager.createNotificationChannel(msgChannel);
         }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        Intent restartIntent = new Intent(getApplicationContext(), InboxWatcherService.class);
+        PendingIntent pendingIntent = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? PendingIntent.getForegroundService(getApplicationContext(), 2, restartIntent, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE)
+                : PendingIntent.getService(getApplicationContext(), 2, restartIntent, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
+
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager != null) {
+            alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 2000, pendingIntent);
+        }
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
