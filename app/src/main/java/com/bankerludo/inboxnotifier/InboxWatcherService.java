@@ -24,7 +24,7 @@ import android.webkit.WebViewClient;
 public class InboxWatcherService extends Service {
 
     private static final String SERVICE_CHANNEL_ID = "bankerludo_service_channel";
-    private static final String MSG_CHANNEL_ID = "bankerludo_msg_channel";
+    private static final String MSG_CHANNEL_ID = "bankerludo_msg_channel_v2";
     private static final int SERVICE_NOTIF_ID = 2002;
 
     private WebView bgWebView;
@@ -122,11 +122,12 @@ public class InboxWatcherService extends Service {
             "   let seenInLoop = new Set();" +
             "   for (let el of items) {" +
             "       let t = (el.innerText || '').trim();" +
-            "       let hasChatMarker = t.includes('ID:') || t.includes('AI Off') || t.includes('AI On') || /\\b(8801|01)[3-9]\\d{8}\\b/.test(t);" +
-            "       if (hasChatMarker && t.length > 12 && t.length < 300) {" +
+            "       if (t.includes('Banker Ludo') && t.split('Banker Ludo').length === 2 && t.length > 12 && t.length < 300) {" +
             "           let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
             "           let clean = lines.filter(l => " +
-            "               !l.startsWith('ID:') && " +
+            "               l !== 'Banker Ludo' && " +
+            "               l !== '• Banker Ludo' && " +
+            "               l !== '● Banker Ludo' && " +
             "               l !== 'AI Off' && " +
             "               l !== 'AI On' && " +
             "               !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
