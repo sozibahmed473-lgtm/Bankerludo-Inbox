@@ -30,7 +30,7 @@ import java.util.List;
 public class MainActivity extends AppCompatActivity {
 
     public static final String INBOX_URL = "https://shophyfast.com/admin#inbox";
-    public static final String PREFS_NAME = "BankerludoInboxPrefs";
+    public static final String PREFS_NAME = "BankerludoInboxPrefs_v2";
     public static boolean isAppInForeground = false;
 
     private WebView webView;
@@ -111,7 +111,7 @@ public class MainActivity extends AppCompatActivity {
                     if (url.endsWith("/admin") || url.endsWith("/admin/")) {
                         view.evaluateJavascript("if (!window.location.hash) { window.location.hash = '#inbox'; }", null);
                     }
-                    injectLiveWatcher();
+                    injectCustomScript();
                     startWatcherService();
                 }
             }
@@ -120,22 +120,46 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(INBOX_URL);
     }
 
-    private void injectLiveWatcher() {
+    private void injectCustomScript() {
         String js =
             "(function() {" +
+            "   function hideTopBars() {" +
+            "       let allEls = document.querySelectorAll('div, nav, header, section');" +
+            "       for (let el of allEls) {" +
+            "           if (el.dataset.hiddenByApp) continue;" +
+            "           let txt = (el.innerText || '').trim();" +
+            "           let rect = el.getBoundingClientRect();" +
+            "           if (rect.top >= 0 && rect.top < 180 && rect.height > 28 && rect.height < 85 && rect.width > 250) {" +
+            "               let isSafe = !txt.includes('Unread') && !txt.includes('Name, number') && !txt.includes('Banker Ludo');" +
+            "               let isHeaderBar = isSafe && txt === 'Inbox';" +
+            "               let isFilterBar = isSafe && (txt.includes('Mute:') || txt.includes('Shophy AI:'));" +
+            "               if (isHeaderBar || isFilterBar) {" +
+            "                   el.style.setProperty('display', 'none', 'important');" +
+            "                   el.dataset.hiddenByApp = 'true';" +
+            "               }" +
+            "           }" +
+            "       }" +
+            "   }" +
+            "   hideTopBars();" +
+            "   if (!window.barObserver) {" +
+            "       window.barObserver = new MutationObserver(hideTopBars);" +
+            "       window.barObserver.observe(document.body, { childList: true, subtree: true });" +
+            "   }" +
             "   if (window.fgWatcherStarted) return;" +
             "   window.fgWatcherStarted = true;" +
             "   function scanInbox() {" +
+            "       hideTopBars();" +
             "       let items = document.querySelectorAll('div, li, a');" +
             "       let batch = [];" +
             "       let seenInLoop = new Set();" +
             "       for (let el of items) {" +
             "           let t = (el.innerText || '').trim();" +
-            "           let hasChatMarker = t.includes('ID:') || t.includes('AI Off') || t.includes('AI On') || /\\b(8801|01)[3-9]\\d{8}\\b/.test(t);" +
-            "           if (hasChatMarker && t.length > 12 && t.length < 300) {" +
+            "           if (t.includes('Banker Ludo') && t.split('Banker Ludo').length === 2 && t.length > 12 && t.length < 300) {" +
             "               let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
             "               let clean = lines.filter(l => " +
-            "                   !l.startsWith('ID:') && " +
+            "                   l !== 'Banker Ludo' && " +
+            "                   l !== '• Banker Ludo' && " +
+            "                   l !== '● Banker Ludo' && " +
             "                   l !== 'AI Off' && " +
             "                   l !== 'AI On' && " +
             "                   !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
