@@ -30,7 +30,7 @@ import java.util.List;
 public class MainActivity extends AppCompatActivity {
 
     public static final String INBOX_URL = "https://shophyfast.com/admin#inbox";
-    public static final String PREFS_NAME = "BankerludoInboxPrefs_v2";
+    public static final String PREFS_NAME = "BankerludoInboxPrefs_v4";
     public static boolean isAppInForeground = false;
 
     private WebView webView;
@@ -147,7 +147,7 @@ public class MainActivity extends AppCompatActivity {
             "   }" +
             "   if (window.fgWatcherStarted) return;" +
             "   window.fgWatcherStarted = true;" +
-            "   function scanInbox() {" +
+            "   function scanUnreadOnly() {" +
             "       hideTopBars();" +
             "       let items = document.querySelectorAll('div, li, a');" +
             "       let batch = [];" +
@@ -156,74 +156,75 @@ public class MainActivity extends AppCompatActivity {
             "           let t = (el.innerText || '').trim();" +
             "           if (t.includes('Banker Ludo') && t.split('Banker Ludo').length === 2 && t.length > 12 && t.length < 300) {" +
             "               let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
+            "               let badgeLine = lines.find(l => /^\\d{1,3}$/.test(l) && parseInt(l, 10) > 0);" +
+            "               if (!badgeLine) continue;" +
             "               let clean = lines.filter(l => " +
             "                   l !== 'Banker Ludo' && " +
             "                   l !== '• Banker Ludo' && " +
             "                   l !== '● Banker Ludo' && " +
             "                   l !== 'AI Off' && " +
             "                   l !== 'AI On' && " +
+            "                   !/^\\d{1,3}$/.test(l) && " +
             "                   !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
             "                   !/^[●•]?\\s*\\d+[smhd](\\s+\\d+[smhd])?$/i.test(l) && " +
             "                   !/^(Just now|Yesterday)$/i.test(l) && " +
             "                   l !== '●' && l !== '•'" +
             "               );" +
             "               if (clean.length >= 2) {" +
-            "                   let pair = clean[0] + '|||' + clean[1];" +
+            "                   let pair = clean[0] + '|||' + clean[1] + '|||' + badgeLine;" +
             "                   if (!seenInLoop.has(pair)) {" +
             "                       seenInLoop.add(pair);" +
             "                       batch.push(pair);" +
-            "                       if (batch.length >= 10) break;" +
+            "                       if (batch.length >= 15) break;" +
             "                   }" +
             "               }" +
             "           }" +
             "       }" +
-            "       if (batch.length > 0) {" +
-            "           AndroidFgBridge.onInboxScanned(batch.join('@@@'));" +
-            "       }" +
+            "       AndroidFgBridge.onUnreadScanned(batch.join('@@@'));" +
             "   }" +
-            "   setInterval(scanInbox, 1500);" +
+            "   setInterval(scanUnreadOnly, 1500);" +
             "})();";
         webView.evaluateJavascript(js, null);
     }
 
-    public static synchronized String[] checkNewMessageBatch(Context context, String rawBatch) {
-        if (rawBatch == null || rawBatch.isEmpty()) return null;
-
+    public static synchronized String[] checkUnreadBatch(Context context, String rawBatch) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        boolean wasInitialized = prefs.getBoolean("history_initialized", false);
-        String historyStr = prefs.getString("seen_history", "");
+        boolean wasInitialized = prefs.getBoolean("unread_initialized", false);
+        String historyStr = prefs.getString("notified_unread_sigs", "");
 
         List<String> history = new ArrayList<>();
         if (!historyStr.isEmpty()) {
             history.addAll(Arrays.asList(historyStr.split(";;;")));
         }
 
-        String[] newMsgResult = null;
+        String[] newUnreadResult = null;
         boolean changed = false;
 
-        String[] pairs = rawBatch.split("@@@");
-        for (String pair : pairs) {
-            String[] parts = pair.split("\\|\\|\\|", 2);
-            if (parts.length < 2) continue;
+        if (rawBatch != null && !rawBatch.isEmpty()) {
+            String[] pairs = rawBatch.split("@@@");
+            for (String pair : pairs) {
+                String[] parts = pair.split("\\|\\|\\|", 3);
+                if (parts.length < 3) continue;
 
-            String sender = parts[0].trim();
-            String message = parts[1].trim();
-            if (sender.isEmpty() || message.isEmpty()) continue;
+                String sender = parts[0].trim();
+                String message = parts[1].trim();
+                String badgeCount = parts[2].trim();
+                if (sender.isEmpty() || message.isEmpty() || badgeCount.isEmpty()) continue;
 
-            String sig = sender + "|" + message;
-            if (!history.contains(sig)) {
-                history.add(0, sig);
-                changed = true;
-
-                if (wasInitialized && newMsgResult == null && !message.startsWith("You:")) {
-                    newMsgResult = new String[]{sender, message};
+                String sig = sender + "|" + message + "|" + badgeCount;
+                if (!history.contains(sig)) {
+                    history.add(0, sig);
+                    changed = true;
+                    if (wasInitialized && newUnreadResult == null && !message.startsWith("You:")) {
+                        newUnreadResult = new String[]{sender, message};
+                    }
                 }
             }
         }
 
-        if (changed) {
-            if (history.size() > 80) {
-                history = new ArrayList<>(history.subList(0, 80));
+        if (changed || !wasInitialized) {
+            if (history.size() > 150) {
+                history = new ArrayList<>(history.subList(0, 150));
             }
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < history.size(); i++) {
@@ -231,18 +232,18 @@ public class MainActivity extends AppCompatActivity {
                 sb.append(history.get(i));
             }
             prefs.edit()
-                 .putString("seen_history", sb.toString())
-                 .putBoolean("history_initialized", true)
+                 .putString("notified_unread_sigs", sb.toString())
+                 .putBoolean("unread_initialized", true)
                  .apply();
         }
 
-        return newMsgResult;
+        return newUnreadResult;
     }
 
     public class ForegroundBridge {
         @JavascriptInterface
-        public void onInboxScanned(String rawBatch) {
-            String[] newMsg = checkNewMessageBatch(MainActivity.this, rawBatch);
+        public void onUnreadScanned(String rawBatch) {
+            String[] newMsg = checkUnreadBatch(MainActivity.this, rawBatch);
             if (newMsg != null) {
                 runOnUiThread(() -> playNotificationSound());
             }
